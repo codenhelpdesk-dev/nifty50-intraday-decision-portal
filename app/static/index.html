@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIFTY 50 Intraday Decision Portal</title>
+<style>
+:root{--bg:#07101c;--panel:#0c1725;--text:#eef4fb;--muted:#9eb0c3;--border:#213247}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Segoe UI,Arial,sans-serif}
+header{padding:15px 20px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:20px}
+h1{font-size:19px;margin:0}h2{margin-top:0}h3{margin-bottom:8px}.sub,.meta{color:var(--muted);font-size:12px;margin-top:4px}
+.toolbar{display:flex;gap:12px;align-items:center;text-align:right}button{background:#17263a;color:white;border:1px solid #2a4058;border-radius:8px;padding:8px 12px;cursor:pointer}
+.status{font-weight:800;font-size:12px}.ok{color:#59d58a}.stale{color:#ffb45b}.error{color:#ff6d78}.closed{color:#9eb0c3}
+.grid{padding:14px;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:7px}
+.tile{border:1px solid rgba(255,255,255,.12);border-radius:9px;padding:9px;cursor:pointer;min-height:108px;display:flex;flex-direction:column;justify-content:space-between}
+.tile:hover{transform:translateY(-2px);border-color:#fff}.symbol{font-weight:800;font-size:12px}.score{font-size:26px;font-weight:900}.dir,.class{font-size:10px;font-weight:800}
+.reject{background:#5b2026}.weak{background:#71441f}.watch{background:#6b6119}.trade{background:#1c6337}.high{background:#087943}
+.legend{padding:0 14px 14px;display:flex;gap:7px;flex-wrap:wrap}.pill{padding:5px 9px;border-radius:999px;font-size:10px;font-weight:800}
+.modal{position:fixed;inset:0;background:#000b;display:none;align-items:center;justify-content:center;padding:16px}.modal.show{display:flex}
+.card{background:var(--panel);border:1px solid #2b4158;border-radius:14px;width:min(920px,96vw);max-height:92vh;overflow:auto;padding:20px}
+.close{float:right}.box{border:1px solid #31506f;border-radius:9px;padding:13px;margin:12px 0;background:#102033}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.num{background:#101f31;padding:9px;border-radius:7px;font-size:11px}.num b{display:block;font-size:16px;margin-top:3px}
+table{width:100%;border-collapse:collapse}td,th{padding:7px;border-bottom:1px solid #213247;text-align:left;font-size:12px}
+.warn{border-color:#9c6a27;background:#2a2113}@media(max-width:1100px){.grid{grid-template-columns:repeat(5,1fr)}}
+@media(max-width:650px){header{align-items:flex-start}.grid{grid-template-columns:repeat(3,1fr)}.nums{grid-template-columns:repeat(2,1fr)}}
+</style></head>
+<body>
+<header><div><h1>NIFTY 50 Intraday Decision Portal <span class="meta">v12</span></h1><div class="sub">Yahoo Finance via yfinance • read-only • no order execution</div></div>
+<div class="toolbar"><div><div id="regime">NIFTY REGIME: Loading…</div><div id="dataStatus" class="status">DATA: —</div><div id="timing" class="meta">—</div><div id="diag" class="meta">Data diagnostics: loading… • NIFTY regime uses volume-independent signals</div></div><button id="refreshBtn" onclick="manualRefresh()">Refresh Now</button></div></header>
+<div id="grid" class="grid"></div>
+<div class="legend"><span class="pill reject">REJECT 0–59</span><span class="pill weak">WEAK 60–69</span><span class="pill watch">WATCH 70–77</span><span class="pill trade">TRADE 78–89</span><span class="pill high">HIGH QUALITY 90–100</span></div>
+<div id="modal" class="modal" onclick="if(event.target===this)closeModal()"><div class="card"><button class="close" onclick="closeModal()">Close</button><div id="detail"></div></div></div>
+<script>
+let lastPortalRefresh=null;
+let autoRefreshTimer=null;
+const symbols=["ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK", "BAJAJ-AUTO", "BAJAJFINSV", "BAJFINANCE", "BEL", "BHARTIARTL", "CIPLA", "COALINDIA", "DRREDDY", "EICHERMOT", "ETERNAL", "GRASIM", "HCLTECH", "HDFCBANK", "HDFCLIFE", "HINDALCO", "HINDUNILVR", "ICICIBANK", "INDIGO", "INFY", "ITC", "JIOFIN", "JSWSTEEL", "KOTAKBANK", "LT", "M&M", "MARUTI", "MAXHEALTH", "NESTLEIND", "NTPC", "ONGC", "POWERGRID", "RELIANCE", "SBILIFE", "SBIN", "SHRIRAMFIN", "SUNPHARMA", "TATACONSUM", "TATASTEEL", "TCS", "TECHM", "TITAN", "TMPV", "TRENT", "ULTRACEMCO", "WIPRO"];
+function cls(s){return s==="REJECT"?"reject":s==="WEAK"?"weak":s==="WATCH"?"watch":s==="TRADE CANDIDATE"?"trade":"high"}
+function money(x){return x==null?"—":"₹"+Number(x).toLocaleString("en-IN",{maximumFractionDigits:2})}
+function ageText(sec){if(sec==null)return "—";if(sec<60)return Math.round(sec)+" sec";return Math.round(sec/60)+" min"}
+async function load(){
+ try{
+  const res=await fetch("/api/market?ts="+Date.now(),{cache:"no-store"});
+  if(!res.ok) throw new Error("HTTP "+res.status);
+  const d=await res.json();
+
+  document.getElementById("regime").textContent=`NIFTY REGIME: ${d.regime?.name||"—"} • ${d.regime?.direction||"—"}`;
+  const st=document.getElementById("dataStatus");
+  st.textContent=`DATA: ${d.status||"—"} • ${d.provider||""}`;
+  st.className="status "+(d.status==="OK"?"ok":d.status==="STALE"?"stale":(["CLOSED","WEEKEND","PRE-MARKET"].includes(d.status)?"closed":"error"));
+
+  const refreshMin=d.refresh_minutes||5;
+  const candleText=d.latest_candle?new Date(d.latest_candle).toLocaleTimeString("en-IN",{hour12:false}):"—";
+  const portalText=lastPortalRefresh?new Date(lastPortalRefresh).toLocaleTimeString("en-IN",{hour12:false}):"not yet";
+  document.getElementById("timing").textContent=
+    `Yahoo candle: ${candleText} • data age ${ageText(d.data_age_seconds)} • last portal refresh ${portalText} • auto refresh ${refreshMin} min`;
+  const nd=d.diagnostics?.nifty||{};
+  const diag=document.getElementById("diag"); if(diag) diag.textContent=`5m bars: ${nd.input_5m_bars||0} • session 5m: ${nd.session_5m_bars||0} • 15m bars: ${nd.resampled_15m_bars||0} • valid 15m: ${nd.valid_15m_bars||0}`;
+
+  const g=document.getElementById("grid"); g.innerHTML="";
+  symbols.forEach(sym=>{
+    const x=d.stocks?.[sym]||{score:0,classification:"REJECT",direction:"NONE"};
+    const t=document.createElement("div");
+    t.className="tile "+cls(x.classification);
+    t.innerHTML=`<div class="symbol">${sym}</div><div class="score">${x.score}</div><div class="dir">${x.direction}</div><div class="class">${x.classification}</div>`;
+    t.onclick=()=>openStock(sym,x,d);
+    g.appendChild(t)
+  });
+ }catch(err){
+   document.getElementById("dataStatus").textContent="DATA: UI ERROR";
+   document.getElementById("dataStatus").className="status error";
+   console.error(err); const dg=document.getElementById("diag"); if(dg) dg.textContent="UI error: "+(err?.message||err);
+ }
+}
+function openStock(sym,x,d){
+ const actionable=["TRADE CANDIDATE","HIGH-QUALITY CANDIDATE"].includes(x.classification);
+ let h=`<h2>${sym}</h2><div class="sub">${x.classification} • Score ${x.score}/100 • ${x.direction}</div>`;
+ if(x.reason) h+=`<div class="box warn"><b>Calculation note:</b><br>${x.reason}</div>`;
+ if(d.status==="STALE") h+=`<div class="box warn"><b>⚠ DATA IS NOT CURRENT.</b><br>Yahoo is behind the market. Do not initiate a trade from this screen.</div>`;
+ if(["CLOSED","WEEKEND","PRE-MARKET"].includes(d.status)) h+=`<div class="box"><b>MARKET ${d.status==="CLOSED"?"CLOSED":d.status}.</b><br>No intraday trade should be initiated from this screen.</div>`;
+ if(actionable) h+=`<div class="box"><h3>${x.direction} SETUP</h3><div class="nums">
+ <div class="num">Entry / Trigger<b>${money(x.entry)}</b></div><div class="num">Stop Loss<b>${money(x.stop)}</b></div>
+ <div class="num">Target 1<b>${money(x.target1)}</b></div><div class="num">Target 2<b>${money(x.target2)}</b></div>
+ <div class="num">Quantity<b>${x.quantity}</b></div><div class="num">Risk / share<b>${money(x.per_share_risk)}</b></div>
+ <div class="num">Planned risk<b>${money(x.risk_amount)}</b></div><div class="num">R:R<b>1:${x.rr}</b></div></div>
+ <p><b>Manual execution only.</b> Account ₹2,30,000 • hard max risk ₹2,300 • planned risk budget ₹2,070.</p></div>`;
+ else h+=`<div class="box"><b>No actionable trade setup.</b><br>Reject/Weak/Watch stocks are not entry instructions.</div>`;
+ h+=`<h3>Market metrics</h3><div class="nums"><div class="num">RSI<b>${x.rsi??"—"}</b></div><div class="num">ADX<b>${x.adx??"—"}</b></div><div class="num">Rel. Volume<b>${x.rel_volume??"—"}x</b></div><div class="num">VWAP<b>${money(x.vwap)}</b></div></div>
+ <h3>15-factor breakdown</h3><table><tr><th>Factor</th><th>Reading</th><th>Best score</th></tr>${(x.factors||[]).map(f=>`<tr><td>${f.name}</td><td>${f.value}</td><td>${f.score}/${f.max}</td></tr>`).join("")}</table>`;
+ document.getElementById("detail").innerHTML=h;document.getElementById("modal").classList.add("show")
+}
+function closeModal(){document.getElementById("modal").classList.remove("show")}
+async function manualRefresh(){
+ const btn=document.getElementById("refreshBtn");
+ btn.disabled=true;
+ const old=btn.textContent;
+ btn.textContent="Refreshing…";
+ try{
+   const res=await fetch("/api/refresh?ts="+Date.now(),{
+     method:"POST",
+     cache:"no-store",
+     headers:{"Cache-Control":"no-cache"}
+   });
+   if(!res.ok) throw new Error("Refresh HTTP "+res.status);
+   const d=await res.json();
+   console.log("Refresh result:",d);
+   lastPortalRefresh=Date.now();
+   await load();
+ }catch(err){
+   console.error("Manual refresh failed:",err);
+   document.getElementById("dataStatus").textContent="DATA: REFRESH FAILED";
+   document.getElementById("dataStatus").className="status error";
+   alert("Yahoo refresh failed. Check the black command window for the error.");
+ }finally{
+   btn.disabled=false;
+   btn.textContent=old;
+ }
+}
+async function autoRefresh(){
+  try{
+    await manualRefresh();
+  }finally{
+    const mins=Number((document.body.dataset.refreshMinutes||"5"));
+    autoRefreshTimer=setTimeout(autoRefresh,Math.max(1,mins)*60*1000);
+  }
+}
+load();
+// IMPORTANT: automatic refresh must call POST /api/refresh, not merely GET /api/market.
+// The GET only reads the cached snapshot; POST actually fetches fresh Yahoo data.
+autoRefreshTimer=setTimeout(autoRefresh,5*60*1000);
+</script></body></html>
